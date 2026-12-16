@@ -1,0 +1,22 @@
+{
+  "name": "mindmap-mcp",
+  "version": "0.1.0",
+  "description": "MCP server that grows a mind map tree from AI conversations, with a live browser viewer",
+  "type": "module",
+  "main": "dist/src/index.js",
+  "bin": { "mindmap-mcp": "dist/src/index.js" },
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/src/index.js",
+    "demo": "node dist/scripts/demo.js",
+    "inspect": "npx @modelcontextprotocol/inspector node dist/src/index.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.6.0"
+  }
+}

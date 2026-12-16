@@ -1,0 +1,1368 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mind map viewer</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    --bg:#ffffff; --ink:#1d1d1b; --muted:#6b6b66; --line:#e4e4df; --panel:#ffffff; --chip:#f4f4f1; --mark:#fff3bf;
+    --code-ink:#b4235a; --group:#77776f; --head:#f8f8f5;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#151514; --ink:#ececea; --muted:#9a9a94; --line:#33332f; --panel:#1f1f1d; --chip:#2a2a27; --mark:#5c4b00;
+      --code-ink:#ff9cac; --group:#a9a9a2; --head:#262624; }
+  }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; }
+  body { font:15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--ink); overflow:hidden; }
+
+  /* top bar */
+  header { position:fixed; top:12px; left:12px; right:12px; display:flex; flex-wrap:wrap; gap:8px; align-items:center; z-index:5; pointer-events:none; transition:left .25s ease, right .25s ease; }
+  header > * { pointer-events:auto; }
+  select, button.tool { font:inherit; font-size:14px; background:var(--panel); color:var(--ink); border:1px solid var(--line); border-radius:999px; padding:6px 14px; box-shadow:0 1px 3px rgba(0,0,0,.06); cursor:pointer; white-space:nowrap; }
+  button.tool:disabled { opacity:.45; cursor:default; }
+  button.tool.on { background:var(--ink); color:var(--bg); border-color:var(--ink); }
+  button.tool .ico { display:inline-block; width:1.1em; text-align:center; margin-right:4px; }
+  select { max-width:320px; min-width:0; flex:0 1 auto; text-overflow:ellipsis; }
+  .spacer { flex:1; }
+  .hint { position:fixed; inset:0; display:grid; place-items:center; color:var(--muted); text-align:center; padding:24px; pointer-events:none; }
+
+  /* legend (only shown when a map has follow-ups asked together) */
+  #legend { position:fixed; bottom:12px; left:12px; z-index:4; background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:6px 12px;
+    font-size:12px; color:var(--muted); display:none; gap:14px; align-items:center; box-shadow:0 1px 3px rgba(0,0,0,.06); transition:left .25s ease; }
+  #legend.show { display:flex; }
+  #legend svg { vertical-align:middle; margin-right:6px; }
+
+  /* canvas */
+  svg#canvas { width:100%; height:100%; display:block; cursor:grab; touch-action:none; }
+  svg#canvas.dragging { cursor:grabbing; }
+  #viewport { transform-origin:0 0; }
+  .link { fill:none; stroke-width:3; stroke-linecap:round; }
+  .link.l1 { stroke-width:4; }
+  .glink { fill:none; stroke:var(--group); stroke-width:3.2; stroke-linecap:round; stroke-dasharray:0 7; }
+  .gdot { fill:var(--group); }
+  .node { cursor:pointer; }
+  .node rect { stroke-width:2; transition:filter .15s; }
+  .node:hover rect { filter:brightness(.96) drop-shadow(0 2px 4px rgba(0,0,0,.15)); }
+  .node text { font-weight:600; fill:#1d1d1b; pointer-events:none; dominant-baseline:central; text-anchor:middle; }
+  .node text tspan.mono { font-family:var(--mono); }
+  .node.selected rect { stroke-width:3.5; filter:drop-shadow(0 0 6px var(--glow)); }
+  .node.ctx-target rect { stroke-dasharray:6 4; }
+  .badge circle { stroke-width:1.5; }
+  .badge text { font-size:12px; font-weight:700; fill:#fff; text-anchor:middle; dominant-baseline:central; pointer-events:none; }
+  .badge { cursor:pointer; transition:opacity .15s; }
+  .root-node circle.core { filter:drop-shadow(0 4px 14px rgba(240,140,40,.35)); }
+  .root-node text { font-weight:800; fill:#3b2200; text-anchor:middle; dominant-baseline:central; pointer-events:none; }
+  .root-node.selected circle.core { stroke-width:6; }
+  .pop { animation:pop .6s cubic-bezier(.2,1.6,.4,1) both; transform-box:fill-box; transform-origin:center; }
+  @keyframes pop { from { transform:scale(.2); opacity:0; } to { transform:scale(1); opacity:1; } }
+  .fade-in { animation:fade .8s ease both; }
+  @keyframes fade { from { opacity:0; } }
+
+  /* side drawers: answer panel (right) and conversation feed (left) */
+  aside.drawer { position:fixed; top:0; bottom:0; background:var(--panel); z-index:6; display:flex; flex-direction:column; transition:transform .25s ease; }
+  aside#panel { right:0; width:min(520px, 94vw); border-left:1px solid var(--line); box-shadow:-8px 0 24px rgba(0,0,0,.08); transform:translateX(105%); }
+  aside#feed { left:0; width:min(460px, 94vw); border-right:1px solid var(--line); box-shadow:8px 0 24px rgba(0,0,0,.08); transform:translateX(-105%); }
+  aside#panel.open, aside#feed.open { transform:none; }
+  /* drag the inner edge of a drawer to change its width */
+  .resizer { position:absolute; top:0; bottom:0; width:12px; cursor:col-resize; z-index:3; touch-action:none; }
+  aside#panel .resizer { left:-6px; }
+  aside#feed .resizer { right:-6px; }
+  .resizer::after { content:""; position:absolute; top:0; bottom:0; left:5px; width:2px; border-radius:2px; background:transparent; transition:background .15s; }
+  .resizer:hover::after, .resizer.active::after { background:var(--accent, var(--muted)); }
+  body.resizing { cursor:col-resize; user-select:none; }
+  body.resizing header, body.resizing #legend { transition:none; }
+  .panel-head { padding:18px 20px 10px; border-bottom:4px solid var(--accent, #ccc); display:flex; gap:10px; align-items:flex-start; }
+  .panel-head h2 { margin:0; font-size:20px; flex:1; overflow-wrap:anywhere; }
+  .panel-head button { border:none; background:var(--chip); color:var(--ink); border-radius:999px; width:30px; height:30px; cursor:pointer; font-size:16px; flex:none; }
+  #feed .panel-head { border-bottom:1px solid var(--line); }
+  #feed .panel-head small { display:block; font-size:12px; font-weight:400; color:var(--muted); margin-top:2px; }
+  .crumbs { padding:8px 20px 0; font-size:13px; color:var(--muted); }
+  .crumbs a { color:inherit; cursor:pointer; text-decoration:underline dotted; }
+  .panel-body { padding:12px 20px 24px; overflow:auto; flex:1; }
+  .q { color:var(--muted); font-style:italic; margin:4px 0 10px; white-space:pre-wrap; }
+  .subq { font-weight:600; margin:0 0 10px; }
+  .quote { border-left:3px solid var(--accent, #ccc); padding:2px 10px; color:var(--muted); font-size:13px; margin:0 0 10px; }
+  .meta { font-size:12px; color:var(--muted); margin-top:14px; }
+  .kids { margin-top:16px; display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+  .kids span[data-goto] { font-size:13px; border:1.5px solid var(--accent); background:var(--chip); border-radius:999px; padding:2px 10px; cursor:pointer; }
+  .kids .lbl { font-size:12px; color:var(--muted); margin-right:2px; }
+  .together { margin:0 0 12px; padding:8px 10px; border:1.5px dashed var(--group); border-radius:10px; font-size:13px; }
+  .together .kids { margin-top:6px; }
+
+  /* rendered markdown */
+  .answer { overflow-wrap:break-word; }
+  .answer > :first-child { margin-top:0; }
+  .answer p { margin:8px 0; }
+  .answer h1, .answer h2, .answer h3, .answer h4, .answer h5, .answer h6 { margin:18px 0 6px; line-height:1.3; }
+  .answer h1 { font-size:20px; } .answer h2 { font-size:18px; } .answer h3 { font-size:16px; } .answer h4, .answer h5, .answer h6 { font-size:15px; }
+  .answer ul, .answer ol { margin:6px 0; padding-left:24px; }
+  .answer li { margin:3px 0; }
+  .answer li > ul, .answer li > ol { margin:2px 0; }
+  .answer li.task { list-style:none; margin-left:-20px; }
+  .answer blockquote { margin:10px 0; padding:2px 12px; border-left:3px solid var(--line); color:var(--muted); }
+  .answer hr { border:none; border-top:1px solid var(--line); margin:14px 0; }
+  .answer a { color:#2a6fdb; }
+  .answer :not(pre) > code { font-family:var(--mono); font-size:.86em; background:var(--chip); color:var(--code-ink); border:1px solid var(--line); padding:1px 5px; border-radius:5px; }
+  .answer mark { background:var(--mark); color:inherit; border-radius:3px; padding:0 2px; cursor:pointer; box-shadow:inset 0 -2px 0 var(--accent, #ccc); }
+  .tablewrap { overflow-x:auto; margin:10px 0; border:1px solid var(--line); border-radius:10px; }
+  .answer table { border-collapse:collapse; width:100%; font-size:13.5px; }
+  .answer th, .answer td { padding:7px 11px; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; }
+  .answer th + th, .answer td + td { border-left:1px solid var(--line); }
+  .answer thead th { background:var(--head); font-weight:650; border-bottom:2px solid var(--accent, var(--line)); white-space:nowrap; }
+  .answer tbody tr:nth-child(even) td { background:color-mix(in srgb, var(--chip) 60%, transparent); }
+  .answer tbody tr:last-child td { border-bottom:none; }
+
+  /* code blocks: always a dark, bounded box with a language label and a copy button */
+  .codebox { margin:10px 0; border-radius:10px; overflow:hidden; background:#1e2130; border:1px solid #2c3145; box-shadow:0 1px 3px rgba(0,0,0,.12); }
+  .code-head { display:flex; align-items:center; justify-content:space-between; padding:5px 8px 5px 12px; background:#171a27; border-bottom:1px solid #2c3145; }
+  .code-head .lang { font:600 11px/1 var(--mono); letter-spacing:.06em; text-transform:uppercase; color:#8f96b8; }
+  .code-head button { font:12px system-ui, sans-serif; color:#c4c9e2; background:#2a2f45; border:1px solid #3a4060; border-radius:6px; padding:2px 9px; cursor:pointer; }
+  .code-head button:hover { background:#353b57; }
+  .codebox pre { margin:0; padding:10px 0; overflow-x:auto; font:13px/1.55 var(--mono); color:#d6deeb; tab-size:4; }
+  .codebox .ln { display:block; padding:0 14px 0 0; white-space:pre; min-height:1.55em; }
+  .codebox.numbered .ln::before { content:attr(data-n); display:inline-block; width:3.2em; padding-right:1em; text-align:right; color:#4b5372; user-select:none; }
+  .codebox:not(.numbered) .ln { padding-left:14px; }
+  .t-kw { color:#c792ea; } .t-str { color:#c3e88d; } .t-num { color:#f78c6c; } .t-com { color:#6e7699; font-style:italic; }
+  .t-fn { color:#82aaff; } .t-type { color:#ffcb6b; } .t-lit { color:#ff9cac; } .t-bi { color:#89ddff; } .t-key { color:#f07178; }
+  .t-tag { color:#f07178; } .t-attr { color:#ffcb6b; } .t-var { color:#f07178; } .t-dec { color:#ffcb6b; } .t-op { color:#89ddff; }
+
+  /* code that changed over the conversation: version picker, note, and a diff view */
+  .code-head { gap:6px; }
+  .code-head .head-r { display:flex; align-items:center; gap:5px; flex-wrap:wrap; justify-content:flex-end; margin-left:auto; min-width:0; }
+  .code-head .vgrp { display:flex; align-items:center; gap:4px; min-width:0; }
+  .codebox pre code { display:inline-block; min-width:100%; }   /* so diff rows color the full width when scrolled */
+  .code-head button:disabled { opacity:.35; cursor:default; }
+  .code-head button.on { background:#c4c9e2; color:#171a27; border-color:#c4c9e2; }
+  .code-head select { font:12px system-ui, sans-serif; color:#c4c9e2; background:#2a2f45; border:1px solid #3a4060; border-radius:6px; padding:1px 4px; max-width:170px; min-width:0; flex:0 1 auto; box-shadow:none; cursor:pointer; }
+  .code-head .step { padding:2px 7px; }
+  .vnote { padding:6px 12px; font:12px/1.45 system-ui, sans-serif; color:#a9b0d0; background:#1a1d2b; border-bottom:1px solid #2c3145; }
+  .vnote b { color:#e3e6f5; font-weight:600; }
+  .vnote a { color:#82aaff; cursor:pointer; text-decoration:underline dotted; }
+  .vnote .old { color:#ffcb6b; font-weight:600; }
+  .vnote .stat-add { color:#7fd99a; } .vnote .stat-del { color:#ff8f8f; }
+  .codebox .sg { display:inline-block; width:1.3em; color:#4b5372; user-select:none; }
+  .codebox .ln.d-add { background:rgba(80,200,120,.15); } .codebox .ln.d-add .sg { color:#7fd99a; }
+  .codebox .ln.d-del { background:rgba(240,90,90,.15); } .codebox .ln.d-del .sg { color:#ff8f8f; }
+  .codebox .ln.d-del > :not(.sg) { opacity:.7; }
+  .kids span[data-codever] { font-size:13px; border:1.5px solid var(--accent); background:var(--chip); border-radius:999px; padding:2px 10px; cursor:pointer; font-family:var(--mono); }
+  .vtag rect, .node.selected .vtag rect, .node:hover .vtag rect { fill:#1e2130; stroke:#fff; stroke-width:1.5; filter:none; }
+  .vtag text { font:700 10.5px var(--mono); fill:#c4c9e2; text-anchor:middle; dominant-baseline:central; pointer-events:none; }
+  .vtag.bump { animation:bump 1.2s ease 2; transform-box:fill-box; transform-origin:center; }
+  @keyframes bump { 0%,100% { transform:scale(1); } 30% { transform:scale(1.45); } }
+
+  /* conversation feed */
+  .turn { margin:0 0 22px; }
+  .you { display:flex; justify-content:flex-end; margin-bottom:8px; }
+  .bubble { background:var(--chip); border-radius:14px 14px 4px 14px; padding:8px 12px; max-width:88%; white-space:pre-wrap; font-size:14px; }
+  .bubble .multi { display:block; font-size:11.5px; color:var(--muted); margin-top:4px; }
+  .ex { border:1px solid var(--line); border-left:4px solid var(--accent, var(--line)); border-radius:10px; padding:10px 12px; margin:0 0 10px; transition:box-shadow .3s, background .3s; }
+  .ex.current { box-shadow:0 0 0 2px var(--accent); }
+  .ex.flash { animation:flash 2s ease; }
+  @keyframes flash { 0%,40% { background:color-mix(in srgb, var(--accent) 22%, transparent); } 100% { background:transparent; } }
+  .ex-head { display:flex; align-items:center; gap:8px; margin-bottom:6px; }
+  .ex-head .tag { font-weight:650; font-size:13px; border:1.5px solid var(--accent); border-radius:999px; padding:1px 9px; background:var(--chip); }
+  .ex-head .about { font-size:12px; color:var(--muted); flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .ex-head button { font-size:12px; border:1px solid var(--line); background:var(--panel); color:var(--ink); border-radius:999px; padding:1px 9px; cursor:pointer; flex:none; }
+  .ex .answer { font-size:14px; }
+  .turn.grouped .ex { margin-left:14px; position:relative; }
+  .turn.grouped .ex::before { content:""; position:absolute; left:-12px; top:-10px; bottom:-10px; border-left:2.6px dotted var(--group); }
+  .turn.grouped .ex:first-of-type::before { top:14px; }
+  .turn.grouped .ex:last-of-type::before { bottom:auto; height:24px; }
+
+  /* right-click menu */
+  #ctx { position:fixed; z-index:10; min-width:220px; background:var(--panel); color:var(--ink); border:1px solid var(--line); border-radius:10px;
+    box-shadow:0 8px 28px rgba(0,0,0,.18); padding:5px; display:none; font-size:14px; }
+  #ctx.open { display:block; }
+  #ctx .title { padding:5px 10px 6px; font-size:12px; color:var(--muted); border-bottom:1px solid var(--line); margin-bottom:4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:300px; }
+  #ctx button { display:flex; gap:10px; width:100%; text-align:left; font:inherit; background:none; color:inherit; border:none; border-radius:6px; padding:6px 10px; cursor:pointer; }
+  #ctx button:hover { background:var(--chip); }
+  #ctx button .k { width:1.2em; text-align:center; color:var(--muted); }
+  #ctx hr { border:none; border-top:1px solid var(--line); margin:4px 0; }
+  #toast { position:fixed; bottom:18px; left:50%; transform:translateX(-50%) translateY(20px); background:var(--ink); color:var(--bg); padding:7px 14px; border-radius:999px; font-size:13px; opacity:0; transition:.2s; z-index:11; pointer-events:none; }
+  #toast.show { opacity:1; transform:translateX(-50%); }
+</style>
+</head>
+<body>
+<header id="bar">
+  <button class="tool" id="feedBtn" title="Show the whole conversation as a chat, oldest first"><span class="ico">☰</span>Conversation</button>
+  <select id="mapSelect" title="Choose a map"></select>
+  <span class="spacer"></span>
+  <button class="tool" id="fitBtn" title="Fit to screen: zoom and pan so every node that's currently shown fits in the window. Doesn't open or close any branch."><span class="ico">⤢</span>Fit to screen</button>
+  <button class="tool" id="expandBtn"></button>
+</header>
+<div class="hint" id="hint">No maps yet. Turn on mind map mode in your AI chat and ask a question.</div>
+<svg id="canvas" xmlns="http://www.w3.org/2000/svg"><g id="viewport"><g id="links"></g><g id="groups"></g><g id="nodes"></g></g></svg>
+<div id="legend">
+  <span><svg width="30" height="8"><line x1="2" y1="4" x2="28" y2="4" stroke="var(--muted)" stroke-width="3" stroke-linecap="round"/></svg>follow-up of</span>
+  <span><svg width="30" height="8"><line x1="2" y1="4" x2="28" y2="4" class="glink"/></svg>asked in the same message</span>
+</div>
+<aside id="feed" class="drawer">
+  <div class="panel-head"><h2>Conversation<small id="feedSub"></small></h2><button id="feedClose" title="Close">✕</button></div>
+  <div class="panel-body" id="feedBody"></div>
+</aside>
+<aside id="panel" class="drawer">
+  <div class="panel-head"><h2 id="pTitle"></h2><button id="pClose" title="Close">✕</button></div>
+  <div class="crumbs" id="pCrumbs"></div>
+  <div class="panel-body" id="pBody"></div>
+</aside>
+<div id="ctx" role="menu"></div>
+<div id="toast"></div>
+
+<script>
+// ---------------------------------------------------------------------------
+// Data + state
+// ---------------------------------------------------------------------------
+const SVGNS = "http://www.w3.org/2000/svg";
+const $ = id => document.getElementById(id);
+const store = (k, v) => v === undefined ? JSON.parse(localStorage.getItem(k) || "null") : localStorage.setItem(k, JSON.stringify(v));
+
+// One color family per top-level branch: [pill fill, outline + link]
+const PALETTE = [
+  ["#b4f5a1", "#3fd62b"], ["#fff6a8", "#e3d21b"], ["#b6ecfb", "#16bde9"], ["#e4c4fb", "#9a2be6"],
+  ["#c3cbfd", "#2a43e6"], ["#ffd0b0", "#f07a1d"], ["#ffc4d6", "#e63a6e"], ["#b8f0e2", "#12a98a"],
+];
+const ROOT_ACCENT = "#f39a2b";
+
+let current = null;          // { map, nodes }
+let byId = new Map();
+let groups = new Map();      // group key -> [node, ...] (only groups of 2+)
+let groupOf = new Map();     // node id -> group key
+let selected = null;
+let seen = null;             // node ids already drawn (to animate new ones)
+let collapsed = new Set(store("collapsed") || []);
+let view = { x: 0, y: 0, k: 1 };
+let codeSeen = new Map();    // node id -> how many code versions it had at the last load
+
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+const byTime = (a, b) => a.createdAt.localeCompare(b.createdAt);
+const kidsOf = id => current.nodes.filter(n => n.parentId === id).sort(byTime);
+const plain = t => String(t).replace(/`/g, "");
+
+// Branch color of any node, even one hidden inside a collapsed branch.
+function branchOf(id) {
+  let n = byId.get(id);
+  if (!n || !n.parentId) return -1;
+  while (n.parentId !== current.map.rootId) { const p = byId.get(n.parentId); if (!p) break; n = p; }
+  return kidsOf(current.map.rootId).findIndex(k => k.id === n.id) % PALETTE.length;
+}
+const accentOf = id => { const b = branchOf(id); return b < 0 ? ROOT_ACCENT : PALETTE[b][1]; };
+
+// Follow-ups asked in one message share a groupId. Maps made before groupId
+// existed get the same treatment when several nodes carry the exact same
+// question text and were created within a few minutes of each other.
+function computeGroups() {
+  groups = new Map(); groupOf = new Map();
+  const add = (key, n) => { if (!groups.has(key)) groups.set(key, []); groups.get(key).push(n); };
+  const loose = new Map();
+  for (const n of current.nodes) {
+    if (!n.parentId) continue;
+    if (n.groupId) add(n.groupId, n);
+    else if (n.question && n.question.trim().length > 3) {
+      const k = n.question.trim().toLowerCase().replace(/\s+/g, " ");
+      if (!loose.has(k)) loose.set(k, []);
+      loose.get(k).push(n);
+    }
+  }
+  for (const [k, list] of loose) {
+    if (list.length < 2) continue;
+    const ts = list.map(n => Date.parse(n.createdAt));
+    if (Math.max(...ts) - Math.min(...ts) <= 10 * 60 * 1000) for (const n of list) add("q:" + k, n);
+  }
+  for (const [k, list] of groups) {
+    if (list.length < 2) { groups.delete(k); continue; }
+    list.sort(byTime);
+    for (const n of list) groupOf.set(n.id, k);
+  }
+}
+const promptOf = n => n.groupPrompt || n.question;
+
+// ---------------------------------------------------------------------------
+// Measuring text (so pills fit their labels). Labels may hold `code` parts,
+// which are drawn in a monospace font.
+// ---------------------------------------------------------------------------
+const ctx = document.createElement("canvas").getContext("2d");
+const SANS = `system-ui, -apple-system, "Segoe UI", sans-serif`;
+const MONO = getComputedStyle(document.documentElement).getPropertyValue("--mono") || "monospace";
+function textWidth(text, size, weight = 600, mono = false) {
+  ctx.font = `${weight} ${size}px ${mono ? MONO : SANS}`;
+  return ctx.measureText(text).width;
+}
+const label = t => t.length > 34 ? t.slice(0, 32) + "…" : t;
+
+// "use `useState` here" -> [{t:"use ",mono:false},{t:"useState",mono:true},{t:" here",mono:false}], cut to 34 chars.
+function labelParts(term) {
+  const parts = String(term).split("`").map((t, i) => ({ t, mono: i % 2 === 1 })).filter(p => p.t);
+  let left = 34; const out = [];
+  for (const p of parts) {
+    if (left <= 0) break;
+    if (p.t.length > left) { out.push({ t: p.t.slice(0, Math.max(1, left - 2)) + "…", mono: p.mono }); left = 0; }
+    else { out.push(p); left -= p.t.length; }
+  }
+  return out.length ? out : [{ t: "", mono: false }];
+}
+const partsWidth = (parts, size) => parts.reduce((s, p) => s + textWidth(p.t, size, 600, p.mono), 0);
+
+// ---------------------------------------------------------------------------
+// Layout: root in the middle; top-level branches are split between the right
+// and left sides (balanced by size, going round clockwise), and each side is a
+// horizontal tree growing outward, like a hand-drawn mind map.
+// ---------------------------------------------------------------------------
+const V_GAP = 14, H_GAP = 56, GROUP_GAP = 16;
+// Siblings asked in the same message get a little extra room for the dotted bracket between them.
+const gapAfter = (a, b) => V_GAP + (a && b && groupOf.has(a.node.id) && groupOf.get(a.node.id) === groupOf.get(b.node.id) ? GROUP_GAP : 0);
+const gapsOf = list => list.slice(1).reduce((s, c, i) => s + gapAfter(list[i], c), 0);
+
+function layout(map, nodes) {
+  const kids = id => nodes.filter(n => n.parentId === id).sort(byTime);
+  const root = nodes.find(n => n.id === map.rootId);
+  if (!root) return null;
+
+  const info = new Map(); // id -> layout item
+  const build = (n, depth, branch, parent) => {
+    const size = depth === 1 ? 19 : depth === 2 ? 16 : 15;
+    const parts = labelParts(n.term);
+    const w = Math.max(56, partsWidth(parts, size) + 34);
+    const h = depth === 1 ? 46 : 38;
+    const all = kids(n.id);
+    const it = { node: n, depth, w, h, size, parts, branch, parent, totalKids: all.length, children: [] };
+    info.set(n.id, it);
+    it.children = collapsed.has(n.id) ? [] : all.map(c => build(c, depth + 1, branch, it));
+    const kidsSpan = it.children.reduce((s, c) => s + c.span, 0) + gapsOf(it.children);
+    it.span = Math.max(h, kidsSpan);
+    it.kidsSpan = kidsSpan;
+    return it;
+  };
+
+  const rootR = Math.max(64, Math.min(110, textWidth(plain(root.term), 18, 800) / 2.6 + 34));
+  const rootInfo = { node: root, depth: 0, r: rootR, x: 0, y: 0, children: [], totalKids: 0 };
+  const top = kids(root.id).map((c, i) => build(c, 1, i % PALETTE.length, rootInfo));
+  rootInfo.children = top; rootInfo.totalKids = top.length;
+  info.set(root.id, rootInfo);
+
+  // Balance sides: keep creation order; the first branches go right until it holds ~half.
+  const total = top.reduce((s, b) => s + b.span, 0);
+  let acc = 0; const right = [], left = [];
+  for (const b of top) { (acc < total / 2 || right.length === 0 ? right : left).push(b); acc += b.span; }
+  if (left.length === 0 && right.length > 1) left.push(right.pop());
+  left.reverse(); // clockwise: right side top→bottom, then left side bottom→top
+
+  const place = (it, side, x, yTop) => {
+    it.side = side; it.x = x; it.y = yTop + it.span / 2;
+    let y = yTop + (it.span - it.kidsSpan) / 2;
+    it.children.forEach((c, i) => {
+      place(c, side, x + side * (it.w / 2 + H_GAP + c.w / 2), y);
+      y += c.span + gapAfter(c, it.children[i + 1]);
+    });
+  };
+  const placeSide = (list, side) => {
+    const gap = (a, b) => gapAfter(a, b) - V_GAP + V_GAP * 2.2;
+    const height = list.reduce((s, b, i) => s + b.span + (i ? gap(list[i - 1], b) : 0), 0);
+    let y = -height / 2;
+    list.forEach((b, i) => {
+      // Bow the first level outward a little so branches fan around the root.
+      const t = list.length > 1 ? (i / (list.length - 1)) * 2 - 1 : 0;
+      const bow = (1 - t * t) * 40;
+      place(b, side, side * (rootR + H_GAP * 1.6 + bow + b.w / 2), y);
+      y += b.span + gap(b, list[i + 1]);
+    });
+  };
+  placeSide(right, 1);
+  placeSide(left, -1);
+  return { root: rootInfo, info };
+}
+
+// ---------------------------------------------------------------------------
+// Drawing
+// ---------------------------------------------------------------------------
+function el(tag, attrs, parent) {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+const curve = (x1, y1, x2, y2) => { const mx = (x1 + x2) / 2; return `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`; };
+
+let lastLayout = null;
+function draw(fresh = [], bumped = []) {
+  const L = $("links"), G = $("groups"), N = $("nodes");
+  L.innerHTML = ""; G.innerHTML = ""; N.innerHTML = "";
+  updateToolbar();
+  if (!current) return;
+  const lay = layout(current.map, current.nodes);
+  lastLayout = lay;
+  if (!lay) return;
+  const freshSet = new Set(fresh), bumpSet = new Set(bumped);
+
+  // Links first, so nodes sit on top of them.
+  const drawLinks = parent => {
+    for (const c of parent.children) {
+      const stroke = PALETTE[c.branch][1];
+      let x1, y1;
+      if (parent.depth === 0) {
+        const a = Math.atan2(c.y, c.x - c.side * c.w / 2);
+        x1 = Math.cos(a) * parent.r * 0.95; y1 = Math.sin(a) * parent.r * 0.95;
+      } else { x1 = parent.x + c.side * parent.w / 2; y1 = parent.y; }
+      el("path", { d: curve(x1, y1, c.x - c.side * c.w / 2, c.y), stroke,
+        class: `link${c.depth === 1 ? " l1" : ""}${freshSet.has(c.node.id) ? " fade-in" : ""}` }, L);
+      drawLinks(c);
+    }
+  };
+  drawLinks(lay.root);
+  drawGroupLinks(lay, G, freshSet);
+
+  // Root: a sun-like disc with the topic title.
+  const r = lay.root;
+  const rg = el("g", { class: `node root-node${selected === r.node.id ? " selected" : ""}`, "data-id": r.node.id }, N);
+  const rays = 16;
+  for (let i = 0; i < rays; i++) {
+    const a = (i / rays) * Math.PI * 2, a1 = a - 0.09, a2 = a + 0.09;
+    const r1 = r.r * 1.02, r2 = r.r * (i % 2 ? 1.2 : 1.34);
+    el("path", { d: `M${Math.cos(a1)*r1},${Math.sin(a1)*r1} L${Math.cos(a)*r2},${Math.sin(a)*r2} L${Math.cos(a2)*r1},${Math.sin(a2)*r1}Z`, fill: "#fbb03b", opacity: .85 }, rg);
+  }
+  el("circle", { r: r.r, fill: "#ffe4b8", stroke: "#f7a234", "stroke-width": 4, class: "core" }, rg);
+  el("circle", { r: r.r * 0.82, fill: "#ffd08a", stroke: "#f39a2b", "stroke-width": 1.5, "stroke-dasharray": "2 3" }, rg);
+  const lines = wrapText(plain(r.node.term), r.r * 1.45, 18);
+  lines.forEach((line, i) => { el("text", { y: (i - (lines.length - 1) / 2) * 22, "font-size": 18 }, rg).textContent = line; });
+  vtag(rg, r.node, 0, r.r * 0.98, bumpSet);
+
+  // Every other node: a rounded pill in its branch's colors.
+  for (const it of lay.info.values()) {
+    if (it.depth === 0) continue;
+    const [fill, stroke] = PALETTE[it.branch];
+    const g = el("g", { class: `node${selected === it.node.id ? " selected" : ""}`, "data-id": it.node.id,
+      transform: `translate(${it.x},${it.y})`, style: `--glow:${stroke}` }, N);
+    const inner = el("g", { class: freshSet.has(it.node.id) ? "pop" : "" }, g);
+    el("rect", { x: -it.w / 2, y: -it.h / 2, width: it.w, height: it.h, rx: it.h / 2, fill, stroke }, inner);
+    const t = el("text", { "font-size": it.size }, inner);
+    for (const p of it.parts) el("tspan", p.mono ? { class: "mono" } : {}, t).textContent = p.t;
+    const grp = groupOf.get(it.node.id);
+    el("title", {}, inner).textContent = plain(it.node.term) + (it.node.question ? "\n" + it.node.question : "") +
+      (grp ? `\n(asked in one message with ${groups.get(grp).length - 1} other idea${groups.get(grp).length > 2 ? "s" : ""})` : "") +
+      "\nRight-click for more";
+    if (it.totalKids) {
+      const isCollapsed = collapsed.has(it.node.id);
+      badge(inner, it.side * (it.w / 2), 0, isCollapsed ? it.totalKids : "−", stroke, it.node.id, isCollapsed);
+    }
+    vtag(inner, it.node, it.w / 2 - 18, -it.h / 2, bumpSet);
+  }
+  $("legend").classList.toggle("show", groups.size > 0);
+}
+
+// Dotted connectors between nodes that came from the same user message.
+// Siblings stacked in the same column get a short bracket on their inner side;
+// anything else (different parents or sides) gets a curve from centre to centre,
+// drawn under the nodes so only the part between them shows.
+function drawGroupLinks(lay, G, freshSet) {
+  for (const list of groups.values()) {
+    const items = list.map(n => lay.info.get(n.id)).filter(it => it && it.depth > 0);
+    items.sort((a, b) => (b.side - a.side) || (a.y - b.y));
+    for (let i = 1; i < items.length; i++) {
+      const a = items[i - 1], b = items[i];
+      const cls = `glink${freshSet.has(a.node.id) || freshSet.has(b.node.id) ? " fade-in" : ""}`;
+      if (a.side === b.side && a.parent === b.parent) {
+        const s = a.side;
+        const inset = it => it.x - s * it.w / 2 + s * Math.min(26, it.w / 4);
+        const x1 = inset(a), y1 = a.y + a.h / 2, x2 = inset(b), y2 = b.y - b.h / 2;
+        const g = y2 - y1, d = Math.min(36, 18 + g * 0.25);
+        el("path", { class: cls, d: `M${x1},${y1} C${x1 - s * d},${y1 + g * 0.45} ${x2 - s * d},${y2 - g * 0.45} ${x2},${y2}` }, G);
+        el("circle", { class: "gdot", cx: x1, cy: y1, r: 3.5 }, G);
+        el("circle", { class: "gdot", cx: x2, cy: y2, r: 3.5 }, G);
+      } else {
+        const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2, dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1;
+        const bend = Math.min(80, len * 0.18);
+        el("path", { class: cls, d: `M${a.x},${a.y} Q${mx - dy / len * bend},${my + dx / len * bend} ${b.x},${b.y}` }, G);
+      }
+    }
+  }
+}
+
+// The small circle on the outer edge of a node: "−" (on hover) collapses its
+// branch; a number shows how many follow-ups are hidden.
+function badge(parent, x, y, txt, color, id, alwaysShow) {
+  const b = el("g", { class: "badge", "data-collapse": id, transform: `translate(${x},${y})`, opacity: alwaysShow ? 1 : 0 }, parent);
+  el("circle", { r: 10, fill: color, stroke: "#fff" }, b);
+  el("text", {}, b).textContent = txt;
+  el("title", {}, b).textContent = alwaysShow ? "Show follow-ups" : "Hide follow-ups";
+  if (!alwaysShow) {
+    parent.addEventListener("mouseenter", () => b.setAttribute("opacity", 1));
+    parent.addEventListener("mouseleave", () => b.setAttribute("opacity", 0));
+  }
+}
+
+// A small "</> v3" tag on nodes whose code has changed; it bounces when a new version arrives.
+function vtag(parent, n, x, y, bumpSet) {
+  const count = codeVersionCount(n);
+  if (!count) return;
+  const txt = `</> v${count}`, w = textWidth(txt, 10.5, 700, true) + 12;
+  const g = el("g", { class: "vtag", transform: `translate(${x},${y})` }, parent);
+  const inner = el("g", { class: bumpSet.has(n.id) ? "bump" : "" }, g);
+  el("rect", { x: -w / 2, y: -9, width: w, height: 18, rx: 9 }, inner);
+  el("text", {}, inner).textContent = txt;
+  el("title", {}, g).textContent = `The code in this answer has ${count} versions. Click to open it; the answer panel lets you go to any version.`;
+}
+
+function wrapText(text, maxW, size) {
+  const words = text.split(/\s+/), lines = [];
+  let line = "";
+  for (const w of words) {
+    const test = line ? line + " " + w : w;
+    if (textWidth(test, size, 800) > maxW && line) { lines.push(line); line = w; } else line = test;
+  }
+  if (line) lines.push(line);
+  if (lines.length > 3) { lines.length = 3; lines[2] = lines[2].replace(/.{0,2}$/, "…"); }
+  return lines;
+}
+
+// ---------------------------------------------------------------------------
+// Toolbar. "Fit to screen" only moves the camera. The second button changes
+// what is shown: it opens every collapsed branch, or (when nothing is
+// collapsed) folds the map down to its first level.
+// ---------------------------------------------------------------------------
+function hiddenCount() {
+  if (!current) return 0;
+  let count = 0;
+  const walk = (id, hidden) => { for (const c of kidsOf(id)) { if (hidden) count++; walk(c.id, hidden || collapsed.has(c.id)); } };
+  walk(current.map.rootId, false);
+  return count;
+}
+function updateToolbar() {
+  const b = $("expandBtn");
+  const hidden = hiddenCount();
+  const foldable = current ? current.nodes.filter(n => n.parentId && n.parentId !== current.map.rootId).length : 0;
+  if (hidden) {
+    b.innerHTML = `<span class="ico">⊞</span>Expand all · ${hidden} hidden`;
+    b.title = `Open every collapsed branch so all ${hidden} hidden follow-up${hidden > 1 ? "s" : ""} show again, then fit the map to the screen.`;
+    b.disabled = false; b.dataset.action = "expand";
+  } else {
+    b.innerHTML = `<span class="ico">⊟</span>Collapse all`;
+    b.title = foldable ? "Fold every branch so only the first-level follow-ups show. A number on a node tells how many follow-ups it hides; click it to open just that branch."
+                       : "Nothing to collapse yet: no follow-up has follow-ups of its own.";
+    b.disabled = !foldable; b.dataset.action = "collapse";
+  }
+}
+function setCollapsed(ids) { collapsed = new Set(ids); store("collapsed", [...collapsed]); draw(); fit(); }
+$("expandBtn").onclick = () => {
+  if ($("expandBtn").dataset.action === "expand") {
+    const mine = new Set(current.nodes.map(n => n.id));
+    setCollapsed([...collapsed].filter(id => !mine.has(id)));
+  } else {
+    const withKids = current.nodes.filter(n => n.parentId && current.nodes.some(c => c.parentId === n.id)).map(n => n.id);
+    setCollapsed([...collapsed, ...withKids]);
+  }
+};
+$("fitBtn").onclick = () => fit();
+
+// ---------------------------------------------------------------------------
+// Pan (drag the background) + zoom (mouse wheel / trackpad)
+// ---------------------------------------------------------------------------
+const svg = $("canvas"), vp = $("viewport");
+const panelWidth = () => $("panel").classList.contains("open") ? $("panel").offsetWidth : 0;
+const feedWidth = () => $("feed").classList.contains("open") ? $("feed").offsetWidth : 0;
+function applyView(animate = false) {
+  vp.style.transition = animate ? "transform .45s ease" : "none";
+  vp.style.transform = `translate(${view.x}px,${view.y}px) scale(${view.k})`;
+}
+// Keep the top bar and legend between the two drawers.
+function syncChrome() {
+  const narrow = innerWidth < 720;
+  $("bar").style.left = (narrow ? 0 : feedWidth()) + 12 + "px";
+  $("bar").style.right = (narrow ? 0 : panelWidth()) + 12 + "px";
+  $("legend").style.left = feedWidth() + 12 + "px";
+  $("feedBtn").classList.toggle("on", $("feed").classList.contains("open"));
+}
+
+// ---------------------------------------------------------------------------
+// Drawer widths: drag a drawer's inner edge to resize it (double-click the
+// edge to go back to the default). Widths are remembered between visits.
+// ---------------------------------------------------------------------------
+const DRAWER_MIN = 300;
+function clampDrawer(id, w) {
+  const narrow = innerWidth < 720;
+  const other = narrow ? 0 : id === "panel" ? feedWidth() : panelWidth();
+  const max = Math.max(DRAWER_MIN, innerWidth - other - (narrow ? 24 : 160));
+  return Math.round(Math.min(max, Math.max(Math.min(DRAWER_MIN, innerWidth - 24), w)));
+}
+function applyDrawerWidth(id) {
+  const w = store(id + "Width");
+  $(id).style.width = w ? clampDrawer(id, w) + "px" : "";
+}
+function makeResizable(id) {
+  const drawer = $(id), grow = id === "feed" ? 1 : -1;   // the feed grows to the right, the panel to the left
+  const h = document.createElement("div");
+  h.className = "resizer";
+  h.title = "Drag to resize · double-click for the default width";
+  drawer.appendChild(h);
+  h.addEventListener("pointerdown", e => {
+    if (e.button !== 0) return;
+    e.preventDefault(); closeMenu();
+    h.setPointerCapture(e.pointerId);
+    const x0 = e.clientX, w0 = drawer.offsetWidth, vx0 = view.x;
+    document.body.classList.add("resizing"); h.classList.add("active");
+    const move = ev => {
+      drawer.style.width = clampDrawer(id, w0 + grow * (ev.clientX - x0)) + "px";
+      // Keep what was in the middle of the free space in the middle.
+      view.x = vx0 + grow * (drawer.offsetWidth - w0) / 2; applyView();
+      syncChrome();
+    };
+    const up = () => {
+      h.removeEventListener("pointermove", move); h.removeEventListener("pointerup", up); h.removeEventListener("pointercancel", up);
+      document.body.classList.remove("resizing"); h.classList.remove("active");
+      store(id + "Width", drawer.offsetWidth);
+    };
+    h.addEventListener("pointermove", move); h.addEventListener("pointerup", up); h.addEventListener("pointercancel", up);
+  });
+  h.addEventListener("dblclick", () => {
+    const w0 = drawer.offsetWidth;
+    localStorage.removeItem(id + "Width"); drawer.style.width = "";
+    view.x += grow * (drawer.offsetWidth - w0) / 2; applyView(true);
+    syncChrome();
+  });
+}
+makeResizable("feed"); makeResizable("panel");
+
+function fit(animate = true) {
+  if (!lastLayout) return;
+  // Bounds from the layout itself (getBBox would be thrown off by pop-in animations).
+  const R = lastLayout.root.r * 1.36;
+  let x0 = -R, y0 = -R, x1 = R, y1 = R;
+  for (const it of lastLayout.info.values()) {
+    if (it.depth === 0) continue;
+    x0 = Math.min(x0, it.x - it.w / 2 - 12); x1 = Math.max(x1, it.x + it.w / 2 + 12);
+    y0 = Math.min(y0, it.y - it.h / 2); y1 = Math.max(y1, it.y + it.h / 2);
+  }
+  const box = { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+  const F = feedWidth();
+  const W = Math.max(200, svg.clientWidth - panelWidth() - F), H = svg.clientHeight - 56, pad = 36;
+  const k = Math.max(0.15, Math.min(1.3, (W - pad * 2) / box.width, (H - pad * 2) / box.height));
+  view = { k, x: F + W / 2 - (box.x + box.width / 2) * k, y: 56 + H / 2 - (box.y + box.height / 2) * k };
+  applyView(animate);
+}
+
+function centerOn(id) {
+  const it = lastLayout?.info.get(id);
+  if (!it) return;
+  view.x = feedWidth() + (svg.clientWidth - panelWidth() - feedWidth()) / 2 - it.x * view.k;
+  view.y = svg.clientHeight / 2 - it.y * view.k;
+  applyView(true);
+}
+
+let drag = null;
+svg.addEventListener("pointerdown", e => {
+  if (e.button !== 0 || e.target.closest(".node")) return;
+  drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y };
+  svg.setPointerCapture(e.pointerId); svg.classList.add("dragging");
+});
+svg.addEventListener("pointermove", e => {
+  if (!drag) return;
+  view.x = drag.vx + e.clientX - drag.x; view.y = drag.vy + e.clientY - drag.y; applyView();
+});
+svg.addEventListener("pointerup", () => { drag = null; svg.classList.remove("dragging"); });
+svg.addEventListener("wheel", e => {
+  e.preventDefault(); closeMenu();
+  const k = Math.min(3, Math.max(0.15, view.k * Math.exp(-e.deltaY * 0.0015)));
+  const rect = svg.getBoundingClientRect(), mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  view.x = mx - (mx - view.x) * (k / view.k); view.y = my - (my - view.y) * (k / view.k); view.k = k;
+  applyView();
+}, { passive: false });
+
+// ---------------------------------------------------------------------------
+// Markdown -> HTML (headings, lists, tables, quotes, code blocks, inline
+// formatting). Small and dependency-free; all text is escaped first.
+// ---------------------------------------------------------------------------
+function inline(src) {
+  const codes = [];
+  let s = String(src).replace(/(`+)([\s\S]*?[^`])\1(?!`)/g, (_, __, c) => { codes.push(c.trim() || c); return `\u0000${codes.length - 1}\u0000`; });
+  s = esc(s)
+    .replace(/\[([^\]]+)\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+    .replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[^\w])__(?=\S)([\s\S]*?\S)__(?!\w)/g, "$1<strong>$2</strong>")
+    .replace(/(^|[^*\w])\*(?=[^\s*])([^*\n]*?[^\s*])\*(?!\*)/g, "$1<em>$2</em>")
+    .replace(/(^|[^\w])_(?=[^\s_])([^_\n]*?[^\s_])_(?!\w)/g, "$1<em>$2</em>")
+    .replace(/~~(?=\S)([\s\S]*?\S)~~/g, "<del>$1</del>");
+  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${esc(codes[+i])}</code>`);
+}
+
+const reFence = /^\s{0,3}(`{3,}|~{3,})\s*([^\s`]*)/;
+const reHead = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
+const reHr = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
+const reList = /^(\s*)([-*+]|\d{1,9}[.)])\s+/;
+const reQuote = /^\s{0,3}>/;
+const indentOf = l => l.match(/^\s*/)[0].replace(/\t/g, "    ").length;
+
+function splitRow(line) {
+  let s = line.trim();
+  if (s.startsWith("|")) s = s.slice(1);
+  if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
+  const cells = []; let cur = "", tick = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "\\" && s[i + 1] === "|") { cur += "|"; i++; continue; }
+    if (ch === "`") tick = !tick;
+    if (ch === "|" && !tick) { cells.push(cur.trim()); cur = ""; continue; }
+    cur += ch;
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+const isSepRow = l => l.includes("-") && /\|/.test(l) && splitRow(l).every(c => /^:?-+:?$/.test(c));
+const isTableStart = (lines, i) => lines[i].includes("|") && i + 1 < lines.length && isSepRow(lines[i + 1]);
+const startsBlock = (lines, i) => {
+  const l = lines[i];
+  return reFence.test(l) || reHead.test(l) || reHr.test(l) || reQuote.test(l) || reList.test(l) || isTableStart(lines, i);
+};
+
+function md(src) {
+  const lines = String(src ?? "").replace(/\r\n?/g, "\n").split("\n");
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    const l = lines[i];
+    if (!l.trim()) { i++; continue; }
+    let m;
+    if ((m = l.match(reFence))) {
+      const fence = m[1], body = [];
+      i++;
+      while (i < lines.length && !(lines[i].trim().startsWith(fence[0].repeat(fence.length)) && lines[i].trim().replace(new RegExp(`^\\${fence[0]}+`), "").trim() === "")) body.push(lines[i++]);
+      i++;
+      const ind = indentOf(l);
+      out.push(codeBlock(body.map(x => x.slice(Math.min(ind, indentOf(x)))).join("\n"), m[2]));
+      continue;
+    }
+    if ((m = l.match(reHead))) { const lv = m[1].length; out.push(`<h${lv}>${inline(m[2])}</h${lv}>`); i++; continue; }
+    if (reHr.test(l)) { out.push("<hr>"); i++; continue; }
+    if (isTableStart(lines, i)) {
+      const head = splitRow(l), align = splitRow(lines[i + 1]).map(c => c.startsWith(":") && c.endsWith(":") ? "center" : c.endsWith(":") ? "right" : "");
+      i += 2;
+      const rows = [];
+      while (i < lines.length && lines[i].trim() && lines[i].includes("|")) rows.push(splitRow(lines[i++]));
+      const cell = (tag, c, j) => `<${tag}${align[j] ? ` style="text-align:${align[j]}"` : ""}>${inline(c ?? "")}</${tag}>`;
+      out.push(`<div class="tablewrap"><table><thead><tr>${head.map((c, j) => cell("th", c, j)).join("")}</tr></thead>` +
+        `<tbody>${rows.map(r => `<tr>${head.map((_, j) => cell("td", r[j], j)).join("")}</tr>`).join("")}</tbody></table></div>`);
+      continue;
+    }
+    if (reQuote.test(l)) {
+      const body = [];
+      while (i < lines.length && lines[i].trim() && (reQuote.test(lines[i]) || !startsBlock(lines, i))) body.push(lines[i++].replace(/^\s{0,3}>\s?/, ""));
+      out.push(`<blockquote>${md(body.join("\n"))}</blockquote>`);
+      continue;
+    }
+    if (reList.test(l)) { i = list(lines, i, out); continue; }
+    const para = [];
+    while (i < lines.length && lines[i].trim() && (para.length === 0 || !startsBlock(lines, i))) para.push(lines[i++].trim());
+    out.push(`<p>${para.map(inline).join("<br>")}</p>`);
+  }
+  return out.join("\n");
+}
+
+function list(lines, i, out) {
+  const first = lines[i].match(reList);
+  const base = indentOf(lines[i]), ordered = /\d/.test(first[2]);
+  const items = [];
+  let loose = false;
+  while (i < lines.length) {
+    const l = lines[i];
+    if (!l.trim()) {
+      let j = i + 1; while (j < lines.length && !lines[j].trim()) j++;
+      if (j >= lines.length) { i = j; break; }
+      const nm = lines[j].match(reList);
+      const sibling = nm && indentOf(lines[j]) <= base + 1 && /\d/.test(nm[2]) === ordered;
+      if (indentOf(lines[j]) > base + 1 || sibling) { if (items.length) items[items.length - 1].body.push(""); loose = loose || sibling; i++; continue; }
+      break;
+    }
+    const m = l.match(reList), ind = indentOf(l);
+    if (m && ind <= base + 1) {
+      if (/\d/.test(m[2]) !== ordered) break;
+      items.push({ start: parseInt(m[2]), body: [l.slice(m[0].length)], pad: m[0].length });
+      i++;
+    } else if (ind > base + 1 && items.length) {
+      const it = items[items.length - 1];
+      it.body.push(l.slice(Math.min(ind, it.pad)));
+      i++;
+    } else if (items.length && lines[i - 1].trim() && !startsBlock(lines, i)) {
+      items[items.length - 1].body.push(l.trim()); i++;   // lazy continuation line
+    } else break;
+  }
+  const tag = ordered ? "ol" : "ul";
+  const start = ordered && items[0].start !== 1 ? ` start="${items[0].start}"` : "";
+  out.push(`<${tag}${start}>` + items.map(it => {
+    let body = it.body, task = "";
+    const t = body[0].match(/^\[([ xX])\]\s+/);
+    if (t) { task = t[1] === " " ? "☐ " : "☑ "; body = [body[0].slice(t[0].length), ...body.slice(1)]; }
+    let html = md(body.join("\n"));
+    if (!loose) html = html.replace(/^<p>([\s\S]*?)<\/p>/, "$1");
+    return `<li${task ? ' class="task"' : ""}>${task}${html}</li>`;
+  }).join("") + `</${tag}>`);
+  return i;
+}
+
+// ---------------------------------------------------------------------------
+// Syntax highlighting: a small tokenizer per language family. Each code block
+// is shown in a bounded dark box with its language and a Copy button.
+// ---------------------------------------------------------------------------
+const words = s => new Set(s.split(" "));
+const C_LIKE_LIT = "true false null nullptr NULL undefined NaN Infinity this self super nil";
+const LANGS = {
+  js: { kw: words("const let var function return if else for while do switch case break continue new delete typeof instanceof in of class extends import from export default async await yield try catch finally throw interface type enum implements public private protected readonly static abstract declare namespace as satisfies keyof void get set"),
+        lit: words(C_LIKE_LIT), bi: words("console Math JSON Object Array String Number Boolean Promise Map Set Symbol Date RegExp Error window document require module process globalThis"),
+        line: "//", block: true, str: "'\"`", re: true },
+  py: { kw: words("def return if elif else for while in not and or is class import from as with try except finally raise pass break continue lambda yield global nonlocal assert del async await match case"),
+        lit: words("True False None self cls"), bi: words("print len range dict list set tuple int str float bool open isinstance enumerate zip map filter sorted sum min max any all super type object Exception"),
+        line: "#", str: "'\"", triple: true, dec: true },
+  sh: { kw: words("if then else elif fi for in do done while until case esac function return local export source alias unset set shift exit break continue select time"),
+        lit: words("true false"), bi: words("echo cd ls cat grep sed awk find xargs curl wget git npm npx node python python3 pip docker sudo rm cp mv mkdir chmod chown touch head tail sort uniq wc tar ssh kill ps env printf read test"),
+        line: "#", str: "'\"", vars: true },
+  sql: { kw: words("select from where and or not insert into values update set delete create table drop alter add column primary key foreign references join left right inner outer full on group by order having limit offset as distinct union all case when then else end index view if exists null is in like between asc desc with returning default unique constraint"),
+        lit: words("true false null"), bi: words("count sum avg min max coalesce now cast"), line: "--", block: true, str: "'\"", ci: true },
+  c: { kw: words("if else for while do switch case break continue return goto struct union enum typedef sizeof static extern const volatile inline register auto signed unsigned void char short int long float double bool class public private protected virtual override template typename namespace using new delete try catch throw operator friend this final package import extends implements interface abstract synchronized throws instanceof func go defer chan select range var type map interface fn let mut impl trait pub use mod crate match loop where move ref dyn unsafe as"),
+        lit: words(C_LIKE_LIT + " true false"), bi: words("printf scanf malloc free std cout cin endl vector string println fmt make len append cap panic System String Vec Option Some None Ok Err Box"),
+        line: "//", block: true, str: "'\"", pre: true },
+  json: { lit: words("true false null"), str: "\"", json: true },
+  yaml: { lit: words("true false null yes no on off ~"), line: "#", str: "'\"", yaml: true },
+  css: { line: null, block: true, str: "'\"", css: true },
+};
+const ALIAS = { javascript: "js", jsx: "js", ts: "js", typescript: "js", tsx: "js", mjs: "js", cjs: "js", node: "js",
+  python: "py", py3: "py", bash: "sh", shell: "sh", zsh: "sh", console: "sh", terminal: "sh", powershell: "sh", ps1: "sh",
+  postgres: "sql", postgresql: "sql", mysql: "sql", sqlite: "sql",
+  cpp: "c", "c++": "c", h: "c", hpp: "c", cc: "c", java: "c", cs: "c", csharp: "c", go: "c", golang: "c", rust: "c", rs: "c", kotlin: "c", kt: "c", swift: "c", php: "c", scala: "c", dart: "c",
+  jsonc: "json", json5: "json", yml: "yaml", toml: "yaml", ini: "yaml", scss: "css", less: "css",
+  html: "html", xml: "html", svg: "html", vue: "html", markup: "html" };
+
+function guessLang(code) {
+  const s = code.trim();
+  if (/^[{[]/.test(s)) { try { JSON.parse(s); return "json"; } catch {} }
+  if (/^<[!a-zA-Z]/.test(s)) return "html";
+  if (/^\s*(def |class \w+.*:|import \w+|from \w+ import|print\()/m.test(s)) return "py";
+  if (/^\s*(SELECT|INSERT|UPDATE|CREATE|DELETE)\b/im.test(s)) return "sql";
+  if (/^\s*(\$ |#!\/|npm |git |cd |sudo |pip |curl |export )/m.test(s)) return "sh";
+  if (/\b(const|let|function|=>|console\.)\b/.test(s)) return "js";
+  if (/#include|std::|public static void|fn main|func main/.test(s)) return "c";
+  return "";
+}
+
+// Returns [[className, text], ...]
+function tokenize(code, lang) {
+  if (lang === "html") return tokenizeHtml(code);
+  const L = LANGS[lang];
+  if (!L) return [["", code]];
+  const toks = [];
+  const push = (c, t) => { if (t) toks.push([c, t]); };
+  let i = 0, prev = "";
+  const before = () => code.slice(code.lastIndexOf("\n", i - 1) + 1, i);   // text since the start of this line
+  const prevCh = () => code[i - 1] || "";
+  while (i < code.length) {
+    const rest = code.slice(i, i + 2000);
+    let m;
+    const take = (cls, text) => { push(cls, text); i += text.length; if (cls !== "" || text.trim()) prev = text; return true; };
+    if (L.block && rest.startsWith("/*")) { const e = code.indexOf("*/", i + 2); take("t-com", code.slice(i, e < 0 ? code.length : e + 2)); continue; }
+    if (L.line && rest.startsWith(L.line) && !(L.line === "#" && lang !== "py" && /[^\s;|&(]/.test(prevCh()))) {
+      const e = code.indexOf("\n", i); take("t-com", code.slice(i, e < 0 ? code.length : e)); continue;
+    }
+    if (L.pre && /^#\s*\w+/.test(rest) && !before().trim()) { const e = code.indexOf("\n", i); take("t-kw", code.slice(i, e < 0 ? code.length : e)); continue; }
+    if (L.triple && (m = rest.match(/^[rbfuRBFU]{0,2}("""|''')/))) { const e = code.indexOf(m[1], i + m[0].length); take("t-str", code.slice(i, e < 0 ? code.length : e + 3)); continue; }
+    if (L.str && (m = rest.match(/^[rbfuRBFU]{0,2}(["'`])/)) && L.str.includes(m[1]) && (m[0].length === 1 || lang === "py")) {
+      const q = m[1]; let j = i + m[0].length;
+      while (j < code.length && code[j] !== q && (q === "`" || code[j] !== "\n")) j += code[j] === "\\" ? 2 : 1;
+      const text = code.slice(i, Math.min(code.length, j + 1));
+      const cls = (L.json || L.yaml) && /^\s*:/.test(code.slice(i + text.length)) ? "t-key" : "t-str";
+      take(cls, text); continue;
+    }
+    if (L.re && rest[0] === "/" && /(^|[=(,:;!&|?{}\[\]]|return|typeof)$/.test(prev) && (m = rest.match(/^\/(?![*/])(?:\\.|\[(?:\\.|[^\]\n])*\]|[^/\\\n])+\/[gimsuyd]*/))) { take("t-str", m[0]); continue; }
+    if (L.vars && (m = rest.match(/^\$(\{[^}]*\}|\w+|[@#?$!*\d])/))) { take("t-var", m[0]); continue; }
+    if (L.dec && (m = rest.match(/^@[\w.]+/))) { take("t-dec", m[0]); continue; }
+    if (L.css) {
+      if ((m = rest.match(/^[-\w]+(?=\s*:[^:])/)) && /[{;]\s*$/.test(code.slice(Math.max(0, i - 300), i))) { take("t-key", m[0]); continue; }
+      if ((m = rest.match(/^#[\da-fA-F]{3,8}\b/))) { take("t-num", m[0]); continue; }
+      if ((m = rest.match(/^-?\d*\.?\d+(px|em|rem|%|vh|vw|s|ms|deg|fr)?/))) { take("t-num", m[0]); continue; }
+      if ((m = rest.match(/^[.#]?[a-zA-Z][-\w]*(?=[^{};]*\{)/))) { take("t-tag", m[0]); continue; }
+      if ((m = rest.match(/^@[\w-]+/))) { take("t-kw", m[0]); continue; }
+    }
+    if (L.yaml && (m = rest.match(/^[\w.-]+(?=\s*:(\s|$))/)) && /^[\s-]*$/.test(before())) { take("t-key", m[0]); continue; }
+    if ((m = rest.match(/^(0x[\da-fA-F_]+|0b[01_]+|\d[\d_]*\.?\d*(e[+-]?\d+)?)[a-zA-Z]*/)) && !/[\w$]/.test(prevCh())) { take("t-num", m[0]); continue; }
+    if ((m = rest.match(/^[A-Za-z_$][\w$]*/))) {
+      const w = m[0], k = L.ci ? w.toLowerCase() : w;
+      const after = code.slice(i + w.length);
+      let cls = "";
+      if (L.kw?.has(k)) cls = "t-kw";
+      else if (L.lit?.has(k)) cls = "t-lit";
+      else if (L.bi?.has(k)) cls = "t-bi";
+      else if (/^\s*\(/.test(after) && !L.json) cls = "t-fn";
+      else if (/^[A-Z][a-z]/.test(w) && !L.ci) cls = "t-type";
+      else if (lang === "sh" && /(^|[|;&]|^\$)\s*$/.test(before())) cls = "t-fn";
+      take(cls, w); continue;
+    }
+    if ((m = rest.match(/^(=>|===|!==|==|!=|<=|>=|&&|\|\||\?\?|::|->|[-+*/%=<>!&|^~?])/))) { take("t-op", m[0]); continue; }
+    take("", rest[0]);
+  }
+  return toks;
+}
+
+function tokenizeHtml(code) {
+  const toks = [];
+  const re = /(<!--[\s\S]*?(?:-->|$))|(<\/?)([\w:-]+)((?:\s+[\w:@.-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)(\s*\/?>)?|([^<]+|<)/g;
+  let m;
+  while ((m = re.exec(code))) {
+    if (m[1]) toks.push(["t-com", m[1]]);
+    else if (m[2]) {
+      toks.push(["t-op", m[2]], ["t-tag", m[3]]);
+      const attrRe = /(\s+)([\w:@.-]+)(?:(\s*=\s*)("[^"]*"|'[^']*'|[^\s>]+))?/g; let a;
+      while ((a = attrRe.exec(m[4]))) { toks.push(["", a[1]], ["t-attr", a[2]]); if (a[3]) toks.push(["t-op", a[3]], ["t-str", a[4]]); }
+      if (m[5]) toks.push(["t-op", m[5]]);
+    } else toks.push(["", m[6]]);
+  }
+  return toks;
+}
+
+function resolveLang(code, langName) {
+  const name = (langName || "").toLowerCase();
+  return !name ? guessLang(code) : (LANGS[name] || name === "html") ? name : (ALIAS[name] || "");
+}
+const shownLang = (langName, lang) => langName || (lang ? { js: "javascript", py: "python", sh: "shell", c: "code" }[lang] || lang : "code");
+const trimCode = code => String(code).replace(/\s+$/, "");
+// Highlighted HTML for each line of the code.
+function highlight(code, lang) {
+  const lines = [[]];
+  for (const [c, t] of tokenize(code, lang)) t.split("\n").forEach((part, j) => { if (j) lines.push([]); if (part) lines[lines.length - 1].push(c ? `<span class="${c}">${esc(part)}</span>` : esc(part)); });
+  return lines.map(l => l.join(""));
+}
+function codeBlock(code, langName) {
+  const lang = resolveLang(code, langName);
+  const lines = highlight(trimCode(code), lang);
+  const body = lines.map((l, j) => `<span class="ln" data-n="${j + 1}">${l}</span>`).join("");
+  return `<div class="codebox${lines.length > 2 ? " numbered" : ""}" data-lang="${esc(langName || "")}"><div class="code-head"><span class="lang">${esc(shownLang(langName, lang))}</span>` +
+    `<button data-copy title="Copy code">Copy</button></div><pre><code>${body}</code></pre></div>`;
+}
+const codeText = box => box._code ?? [...box.querySelectorAll(".ln")].map(l => l.textContent).join("\n");
+
+// ---------------------------------------------------------------------------
+// Code versions. When the AI changes code an answer shows (update_code), the
+// node keeps every version in codeHistory and its answer shows the latest.
+// Those code blocks get a version picker, a note on what changed, and a
+// "Changes" view that diffs a version against the one before it.
+// ---------------------------------------------------------------------------
+const codeView = new Map();  // "nodeId:trackId" -> { v: version shown (null = latest), diff: bool }
+const normCode = s => String(s).replace(/\r\n?/g, "\n").split("\n").map(l => l.trimEnd()).join("\n").trim();
+const changedTracks = n => (n?.codeHistory || []).filter(t => t.versions.length > 1);
+const codeVersionCount = n => Math.max(0, ...changedTracks(n).map(t => t.versions.length));
+const shortNote = s => s.length > 40 ? s.slice(0, 38) + "…" : s;
+
+// Find, in a rendered answer, the code block each changed track belongs to, and turn it into a versioned view.
+function decorateCode(root, n) {
+  const tracks = changedTracks(n);
+  if (!tracks.length || !root) return;
+  const boxes = [...root.querySelectorAll(".codebox")], used = new Set();
+  for (const t of tracks) {
+    const latest = normCode(t.versions[t.versions.length - 1].code);
+    const box = boxes.find(b => !used.has(b) && normCode(codeText(b)) === latest);
+    if (!box) continue;
+    used.add(box);
+    box.dataset.node = n.id; box.dataset.track = t.id; box.dataset.key = `${n.id}:${t.id}`;
+    renderTracked(box);
+  }
+}
+
+function renderTracked(box) {
+  const n = byId.get(box.dataset.node), t = n?.codeHistory?.find(x => x.id === box.dataset.track);
+  if (!t) return;
+  const st = codeView.get(box.dataset.key) || {};
+  const last = t.versions.length, v = st.v && st.v < last ? st.v : last;
+  const ver = t.versions[v - 1], prev = v > 1 ? t.versions[v - 2] : null;
+  const langName = t.lang || box.dataset.lang || "";
+  const lang = resolveLang(ver.code, langName);
+  const now = highlight(trimCode(ver.code), lang);
+  const diff = st.diff && prev;
+  let rows, stats = "";
+  if (diff) {
+    const before = highlight(trimCode(prev.code), lang);
+    const ops = diffLines(trimCode(prev.code).split("\n").map(l => l.trimEnd()), trimCode(ver.code).split("\n").map(l => l.trimEnd()));
+    let add = 0, del = 0;
+    rows = ops.map(o =>
+      o.t === "+" ? (add++, `<span class="ln d-add" data-n="${o.j + 1}"><span class="sg">+</span>${now[o.j]}</span>`) :
+      o.t === "-" ? (del++, `<span class="ln d-del" data-n=""><span class="sg">−</span>${before[o.i]}</span>`) :
+      `<span class="ln" data-n="${o.j + 1}"><span class="sg"> </span>${now[o.j]}</span>`);
+    stats = ` · <span class="stat-add">+${add}</span> <span class="stat-del">−${del}</span> lines since v${v - 1}`;
+  } else rows = now.map((l, j) => `<span class="ln" data-n="${j + 1}">${l}</span>`);
+
+  const from = ver.fromNodeId && byId.get(ver.fromNodeId);
+  const options = t.versions.map((x, k) => `<option value="${k + 1}"${k + 1 === v ? " selected" : ""}>v${k + 1}${k + 1 === last ? " (latest)" : ""}${x.note ? " · " + esc(shortNote(x.note)) : ""}</option>`).reverse().join("");
+  box.className = `codebox${diff || now.length > 2 ? " numbered" : ""}`;
+  box._code = ver.code;
+  box.innerHTML = `<div class="code-head"><span class="lang">${esc(shownLang(langName, lang))}</span><span class="head-r"><span class="vgrp">
+      <button class="step" data-cv="prev" title="Previous version"${v === 1 ? " disabled" : ""}>‹</button>
+      <select data-cv="pick" title="Go to a version of this code">${options}</select>
+      <button class="step" data-cv="next" title="Next version"${v === last ? " disabled" : ""}>›</button></span><span class="vgrp">
+      <button data-cv="diff" class="${diff ? "on" : ""}" title="${prev ? `Show what changed from v${v - 1} to v${v}` : "The first version has nothing to compare with"}"${prev ? "" : " disabled"}>Changes</button>
+      <button data-copy title="Copy this version">Copy</button></span></span></div>
+    <div class="vnote">${v < last ? `<span class="old">Older version:</span> ` : ""}v${v} of ${last}${ver.note ? ` · <b>${esc(ver.note)}</b>` : ""}
+      · ${esc(new Date(ver.at).toLocaleString())}${ver.model ? " · " + esc(ver.model) : ""}
+      ${from ? ` · asked in <a data-goto="${from.id}" title="Open that follow-up">${esc(label(plain(from.term)))}</a>` : ""}${stats}
+      ${v < last ? ` · <a data-cv="latest">Back to latest (v${last})</a>` : ""}</div>
+    <pre><code>${rows.join("")}</code></pre>`;
+}
+
+// Line diff (longest common subsequence), after trimming the lines both ends share.
+// Returns [{ t: " " | "-" | "+", i: line in a, j: line in b }].
+function diffLines(a, b) {
+  let s = 0; while (s < a.length && s < b.length && a[s] === b[s]) s++;
+  let e = 0; while (e < a.length - s && e < b.length - s && a[a.length - 1 - e] === b[b.length - 1 - e]) e++;
+  const A = a.slice(s, a.length - e), B = b.slice(s, b.length - e), n = A.length, m = B.length;
+  const ops = [];
+  for (let k = 0; k < s; k++) ops.push({ t: " ", i: k, j: k });
+  if (n * m > 4e6) {   // too big to compare line by line: show it as replaced
+    for (let k = 0; k < n; k++) ops.push({ t: "-", i: s + k });
+    for (let k = 0; k < m; k++) ops.push({ t: "+", j: s + k });
+  } else {
+    const L = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+    for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = A[i] === B[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+    let i = 0, j = 0;
+    while (i < n || j < m) {
+      if (i < n && j < m && A[i] === B[j]) { ops.push({ t: " ", i: s + i, j: s + j }); i++; j++; }
+      else if (i < n && (j >= m || L[i + 1][j] >= L[i][j + 1])) { ops.push({ t: "-", i: s + i }); i++; }
+      else { ops.push({ t: "+", j: s + j }); j++; }
+    }
+  }
+  for (let k = 0; k < e; k++) ops.push({ t: " ", i: a.length - e + k, j: b.length - e + k });
+  return ops;
+}
+
+function codeAction(ctl) {
+  const box = ctl.closest(".codebox"), key = box?.dataset.key;
+  const t = key && byId.get(box.dataset.node)?.codeHistory?.find(x => x.id === box.dataset.track);
+  if (!t) return;
+  const last = t.versions.length, st = { ...(codeView.get(key) || {}) };
+  let v = st.v || last;
+  const act = ctl.dataset.cv;
+  if (act === "prev") v--; else if (act === "next") v++; else if (act === "latest") v = last;
+  else if (act === "pick") v = +ctl.value; else if (act === "diff") st.diff = !st.diff;
+  v = Math.max(1, Math.min(last, v));
+  st.v = v === last ? null : v;
+  codeView.set(key, st);
+  // The same code may be open in the answer panel and in the conversation at once.
+  document.querySelectorAll(`.codebox[data-key="${CSS.escape(key)}"]`).forEach(renderTracked);
+}
+
+// For a follow-up that asked for a code change: chips that open the code at the version it produced.
+function codeChangesFrom(id) {
+  const out = [];
+  for (const n of current.nodes) for (const t of changedTracks(n)) t.versions.forEach((ver, k) => {
+    if (ver.fromNodeId === id) out.push(`<span data-codever="${n.id}|${t.id}|${k + 1}" style="--accent:${accentOf(n.id)}" title="Open the code in “${esc(plain(n.term))}” at v${k + 1}, showing what changed">&lt;/&gt; ${esc(label(plain(n.term)))} · v${k + 1}</span>`);
+  });
+  return out.length ? `<div class="kids"><span class="lbl">Changed the code in:</span>${out.join("")}</div>` : "";
+}
+function openCodeVersion(nodeId, trackId, v) {
+  const t = byId.get(nodeId)?.codeHistory?.find(x => x.id === trackId);
+  if (!t) return;
+  const key = `${nodeId}:${trackId}`;
+  codeView.set(key, { v: v >= t.versions.length ? null : v, diff: v > 1 });
+  goTo(nodeId);
+  requestAnimationFrame(() => $("pBody").querySelector(`.codebox[data-key="${CSS.escape(key)}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" }));
+}
+
+// Highlight, in an already-rendered answer, the words each follow-up asked
+// about. Works on the text of the page, so a phrase may span bold/italic parts.
+function markTerms(root, children) {
+  for (const c of children) {
+    const needles = [c.sourceQuote, plain(c.term)].filter(Boolean).map(s => s.replace(/[*_`]/g, "").replace(/\s+/g, " ").trim()).filter(s => s.length > 1);
+    for (const needle of needles) if (markFirst(root, needle, c)) break;
+  }
+}
+function markFirst(root, needle, c) {
+  const nodes = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode: n => n.parentElement.closest("pre, mark, .code-head, .vnote") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT });
+  let all = "";
+  for (let n; (n = walker.nextNode());) { nodes.push({ n, start: all.length }); all += n.nodeValue; }
+  const at = all.toLowerCase().indexOf(needle.toLowerCase());
+  if (at < 0) return false;
+  const end = at + needle.length;
+  for (const { n, start } of nodes) {
+    const s = Math.max(at, start), e = Math.min(end, start + n.nodeValue.length);
+    if (s >= e) continue;
+    const r = document.createRange();
+    r.setStart(n, s - start); r.setEnd(n, e - start);
+    const mk = document.createElement("mark");
+    mk.dataset.goto = c.id; mk.title = "Open follow-up: " + plain(c.term);
+    r.surroundContents(mk);
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Answer panel: opens when you click a node
+// ---------------------------------------------------------------------------
+function chips(list) { return list.map(c => `<span data-goto="${c.id}" style="--accent:${accentOf(c.id)}">${esc(plain(c.term))}</span>`).join(""); }
+
+function fillPanel(id) {
+  const n = byId.get(id);
+  if (!n) return false;
+  const panel = $("panel");
+  panel.style.setProperty("--accent", accentOf(id));
+  const children = kidsOf(id);
+  const path = [];
+  for (let p = byId.get(n.parentId); p; p = byId.get(p.parentId)) path.unshift(p);
+  const grp = groupOf.get(id), mates = grp ? groups.get(grp).filter(m => m.id !== id) : [];
+  $("pTitle").textContent = plain(n.term);
+  $("pCrumbs").innerHTML = path.map(p => `<a data-goto="${p.id}">${esc(label(plain(p.term)))}</a>`).join(" › ");
+  const body = $("pBody");
+  body.innerHTML = `
+    ${n.sourceQuote ? `<div class="quote">“${esc(n.sourceQuote)}”</div>` : ""}
+    ${grp ? `<div class="together"><div class="q">${esc(promptOf(n))}</div>
+        ${n.question && n.question !== promptOf(n) ? `<div class="subq">${esc(n.question)}</div>` : ""}
+        <div class="kids"><span class="lbl">Asked in the same message:</span>${chips(mates)}</div></div>`
+      : `<div class="q">${esc(n.question)}</div>`}
+    <div class="answer">${md(n.answer)}</div>
+    ${codeChangesFrom(id)}
+    ${children.length ? `<div class="kids"><span class="lbl">Follow-ups:</span>${chips(children)}</div>` : ""}
+    <div class="meta">${n.model ? esc(n.model) + " · " : ""}${new Date(n.createdAt).toLocaleString()}</div>`;
+  markTerms(body.querySelector(".answer"), children);
+  decorateCode(body.querySelector(".answer"), n);
+  if (!panel.classList.contains("open")) { panel.classList.add("open"); syncChrome(); }
+  return true;
+}
+
+function select(id) {
+  selected = id;
+  draw();
+  if (!fillPanel(id)) closePanel();
+  markFeedCurrent(false);
+}
+function closePanel() { $("panel").classList.remove("open"); selected = null; draw(); syncChrome(); markFeedCurrent(false); }
+$("pClose").onclick = closePanel;
+
+// Make a node visible (expand its ancestors), select it and center it.
+function goTo(id) {
+  let changed = false;
+  for (let p = byId.get(byId.get(id)?.parentId); p; p = byId.get(p.parentId)) if (collapsed.delete(p.id)) changed = true;
+  if (changed) store("collapsed", [...collapsed]);
+  select(id);
+  centerOn(id);
+}
+
+// ---------------------------------------------------------------------------
+// Conversation feed: every exchange in the order it happened, like the chat
+// itself. Follow-ups asked in one message sit under that single message.
+// ---------------------------------------------------------------------------
+let feedKey = "";
+function renderFeed(force = false) {
+  if (!current || !$("feed").classList.contains("open")) return;
+  const key = JSON.stringify(current.nodes);
+  if (!force && key === feedKey) return;
+  feedKey = key;
+  const body = $("feedBody"), keep = body.scrollTop;
+  const nodes = [...current.nodes].sort(byTime);
+  const turns = [];
+  for (const n of nodes) {
+    const g = groupOf.get(n.id);
+    const last = turns[turns.length - 1];
+    if (g && last && last.group === g) last.nodes.push(n);
+    else turns.push({ group: g, nodes: [n] });
+  }
+  // A group may have been interleaved with other nodes (e.g. after a split); keep it whole.
+  const merged = [], at = new Map();
+  for (const t of turns) {
+    if (t.group && at.has(t.group)) at.get(t.group).nodes.push(...t.nodes);
+    else { merged.push(t); if (t.group) at.set(t.group, t); }
+  }
+  $("feedSub").textContent = `${current.map.title} · ${nodes.length} answer${nodes.length === 1 ? "" : "s"}`;
+  body.innerHTML = merged.map(t => {
+    const first = t.nodes[0], many = t.nodes.length > 1;
+    return `<section class="turn${many ? " grouped" : ""}">
+      <div class="you"><div class="bubble">${esc(promptOf(first))}${many ? `<span class="multi">${t.nodes.length} separate ideas → ${t.nodes.length} nodes</span>` : ""}</div></div>
+      ${t.nodes.map(n => {
+        const parent = byId.get(n.parentId);
+        const aboutText = parent ? `↳ ${n.sourceQuote ? `about “${n.sourceQuote}” in ` : "under "}${plain(parent.term)}` : "Start of the map";
+        return `<article class="ex" id="ex-${n.id}" data-node="${n.id}" style="--accent:${accentOf(n.id)}">
+          <div class="ex-head"><span class="tag">${esc(label(plain(n.term)))}</span><span class="about" title="${esc(aboutText)}">${esc(aboutText)}</span>
+            <button data-goto="${n.id}" title="Select this node on the map">Show on map</button></div>
+          ${many && n.question !== promptOf(n) ? `<div class="subq">${esc(n.question)}</div>` : ""}
+          <div class="answer">${md(n.answer)}</div>
+          ${codeChangesFrom(n.id)}
+          <div class="meta">${n.model ? esc(n.model) + " · " : ""}${new Date(n.createdAt).toLocaleString()}</div>
+        </article>`;
+      }).join("")}
+    </section>`;
+  }).join("");
+  for (const a of body.querySelectorAll(".ex")) {
+    markTerms(a.querySelector(".answer"), kidsOf(a.dataset.node));
+    decorateCode(a.querySelector(".answer"), byId.get(a.dataset.node));
+  }
+  body.scrollTop = keep;
+  markFeedCurrent(false);
+}
+function markFeedCurrent(scroll) {
+  const body = $("feedBody");
+  body.querySelectorAll(".ex.current").forEach(e => e.classList.remove("current"));
+  if (!selected) return;
+  const ex = body.querySelector(`#ex-${CSS.escape(selected)}`);
+  if (!ex) return;
+  ex.classList.add("current");
+  if (scroll) ex.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+function setFeed(open) {
+  const before = feedWidth();
+  $("feed").classList.toggle("open", open);
+  store("feedOpen", open);
+  syncChrome();
+  // Slide the map along with the drawer so what was in the middle stays in view.
+  view.x += (feedWidth() - before) / 2; applyView(true);
+  if (open) renderFeed(true);
+}
+// Open the feed and scroll to (and flash) the exchange that created a node.
+function showInConversation(id) {
+  if (!$("feed").classList.contains("open")) setFeed(true);
+  if (selected !== id) select(id);
+  const ex = $("feedBody").querySelector(`#ex-${CSS.escape(id)}`);
+  if (!ex) return;
+  const turn = ex.closest(".turn");
+  // Show the user's message too, when the whole turn fits on screen.
+  const target = turn.offsetHeight <= $("feedBody").clientHeight - 24 || turn.querySelector(".ex") === ex ? turn : ex;
+  requestAnimationFrame(() => target.scrollIntoView({ behavior: "smooth", block: "start" }));
+  ex.classList.remove("flash"); void ex.offsetWidth; ex.classList.add("flash");
+}
+$("feedBtn").onclick = () => setFeed(!$("feed").classList.contains("open"));
+$("feedClose").onclick = () => setFeed(false);
+
+// ---------------------------------------------------------------------------
+// Right-click menu on a node
+// ---------------------------------------------------------------------------
+const menu = $("ctx");
+function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("show"), 1600); }
+async function copy(text, msg) {
+  try { await navigator.clipboard.writeText(text); }
+  catch { const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove(); }
+  toast(msg);
+}
+function openMenu(id, x, y) {
+  const n = byId.get(id);
+  if (!n) return;
+  const hasKids = current.nodes.some(c => c.parentId === id), isRoot = !n.parentId;
+  const items = [
+    ["💬", "Show in conversation", () => showInConversation(id)],
+    ["📖", selected === id ? "Answer is open" : "Open answer", () => select(id)],
+    ["◎", "Center on map", () => goTo(id)],
+    ...changedTracks(n).slice(0, 1).map(t => ["</>", `Code versions (${t.versions.length})`, () => openCodeVersion(id, t.id, t.versions.length)]),
+    ...(hasKids && !isRoot ? [[collapsed.has(id) ? "⊞" : "⊟", collapsed.has(id) ? "Show its follow-ups" : "Hide its follow-ups", () => {
+      collapsed.has(id) ? collapsed.delete(id) : collapsed.add(id); store("collapsed", [...collapsed]); draw(); }]] : []),
+    "-",
+    ["⧉", "Copy question", () => copy(promptOf(n), "Question copied")],
+    ["⧉", "Copy answer", () => copy(n.answer, "Answer copied")],
+    ["↪", "Copy a follow-up starter", () => copy(`About "${plain(n.term)}" (mind map node ${n.id}): `, "Copied: paste it into your chat to ask under this node")],
+  ];
+  menu.innerHTML = `<div class="title">${esc(plain(n.term))}</div>` +
+    items.map((it, i) => it === "-" ? "<hr>" : `<button data-i="${i}" role="menuitem"><span class="k">${it[0]}</span>${esc(it[1])}</button>`).join("");
+  menu.onclick = e => { const b = e.target.closest("button[data-i]"); if (!b) return; closeMenu(); items[+b.dataset.i][2](); };
+  menu.classList.add("open");
+  const r = menu.getBoundingClientRect();
+  menu.style.left = Math.min(x, innerWidth - r.width - 8) + "px";
+  menu.style.top = Math.min(y, innerHeight - r.height - 8) + "px";
+  document.querySelectorAll(".node.ctx-target").forEach(g => g.classList.remove("ctx-target"));
+  document.querySelector(`.node[data-id="${CSS.escape(id)}"]`)?.classList.add("ctx-target");
+}
+function closeMenu() {
+  if (!menu.classList.contains("open")) return;
+  menu.classList.remove("open");
+  document.querySelectorAll(".node.ctx-target").forEach(g => g.classList.remove("ctx-target"));
+}
+document.addEventListener("contextmenu", e => {
+  const node = e.target.closest(".node");
+  const ex = !node && e.target.closest(".ex");
+  if (!node && !ex) { closeMenu(); return; }
+  e.preventDefault();
+  openMenu(node ? node.dataset.id : ex.dataset.node, e.clientX, e.clientY);
+});
+document.addEventListener("pointerdown", e => { if (!e.target.closest("#ctx")) closeMenu(); }, true);
+window.addEventListener("blur", closeMenu);
+document.addEventListener("keydown", e => {
+  if (e.key !== "Escape") return;
+  if (menu.classList.contains("open")) closeMenu(); else closePanel();
+});
+
+// ---------------------------------------------------------------------------
+// Clicks
+// ---------------------------------------------------------------------------
+document.addEventListener("click", e => {
+  const cp = e.target.closest("[data-copy]");
+  if (cp) { copy(codeText(cp.closest(".codebox")), "Code copied"); cp.textContent = "Copied"; setTimeout(() => cp.textContent = "Copy", 1200); return; }
+  const cv = e.target.closest("[data-cv]");
+  if (cv) { if (cv.tagName !== "SELECT") codeAction(cv); return; }
+  const cver = e.target.closest("[data-codever]");
+  if (cver) { const [nid, tid, v] = cver.dataset.codever.split("|"); openCodeVersion(nid, tid, +v); return; }
+  const col = e.target.closest("[data-collapse]");
+  if (col) {
+    const id = col.dataset.collapse;
+    collapsed.has(id) ? collapsed.delete(id) : collapsed.add(id);
+    store("collapsed", [...collapsed]); draw(); return;
+  }
+  const go = e.target.closest("[data-goto]");
+  if (go) { goTo(go.dataset.goto); if (go.closest("#feed")) markFeedCurrent(false); return; }
+  const node = e.target.closest(".node");
+  if (node) {
+    if (selected === node.dataset.id) closePanel();
+    else { select(node.dataset.id); markFeedCurrent(true); }
+  }
+});
+document.addEventListener("change", e => { if (e.target.matches("select[data-cv]")) codeAction(e.target); });
+$("mapSelect").onchange = e => { location.hash = e.target.value; };
+
+// ---------------------------------------------------------------------------
+// Loading + live updates (the server pushes "changed" whenever maps.json changes)
+// ---------------------------------------------------------------------------
+async function loadMaps() {
+  const maps = await (await fetch("/api/maps")).json();
+  $("hint").style.display = maps.length ? "none" : "grid";
+  const cur = location.hash.slice(1);
+  $("mapSelect").innerHTML = maps.map(m => `<option value="${m.id}"${m.id === cur ? " selected" : ""}>${esc(m.title)}</option>`).join("");
+  $("mapSelect").style.display = maps.length ? "" : "none";
+  if (!cur && maps[0]) location.hash = maps[0].id;
+}
+
+async function loadMap() {
+  const id = location.hash.slice(1);
+  if (!id) return;
+  const res = await fetch("/api/maps/" + encodeURIComponent(id));
+  if (!res.ok) return;
+  const first = !current || current.map.id !== id;
+  current = await res.json();
+  byId = new Map(current.nodes.map(n => [n.id, n]));
+  computeGroups();
+  const fresh = seen && !first ? current.nodes.filter(n => !seen.has(n.id)).map(n => n.id) : [];
+  seen = new Set(current.nodes.map(n => n.id));
+  // Nodes whose code got a new version since the last load.
+  const bumped = [];
+  for (const n of current.nodes) {
+    const c = codeVersionCount(n);
+    if (!first && codeSeen.has(n.id) && c > codeSeen.get(n.id)) bumped.push(n.id);
+    codeSeen.set(n.id, c);
+  }
+  if (bumped.length) toast(`Code updated in “${label(plain(byId.get(bumped[0]).term))}” · v${codeVersionCount(byId.get(bumped[0]))}`);
+  // A new follow-up should never be hidden inside a collapsed branch.
+  for (const f of fresh) for (let p = byId.get(byId.get(f).parentId); p; p = byId.get(p.parentId)) collapsed.delete(p.id);
+  if (selected && !byId.has(selected)) selected = null;
+  draw(fresh, bumped);
+  if (selected) fillPanel(selected); else $("panel").classList.remove("open");
+  syncChrome();
+  renderFeed(first);
+  if (first) fit(false);
+  else if (fresh.length) {
+    const it = lastLayout.info.get(fresh[fresh.length - 1]);
+    const left = (it.x - it.w / 2) * view.k + view.x, right = (it.x + it.w / 2) * view.k + view.x;
+    const sy = it.y * view.k + view.y;
+    if (left < feedWidth() + 16 || sy < 60 || right > svg.clientWidth - panelWidth() - 16 || sy > svg.clientHeight - 30) fit();
+    if ($("feed").classList.contains("open")) $("feedBody").querySelector(`#ex-${CSS.escape(fresh[fresh.length - 1])}`)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+}
+
+window.addEventListener("hashchange", () => { seen = null; codeSeen = new Map(); selected = null; feedKey = ""; $("panel").classList.remove("open"); loadMaps(); loadMap(); });
+window.addEventListener("resize", () => { applyDrawerWidth("feed"); applyDrawerWidth("panel"); syncChrome(); fit(false); });
+if (store("feedOpen")) { $("feed").style.transition = "none"; $("feed").classList.add("open"); requestAnimationFrame(() => $("feed").style.transition = ""); }
+applyDrawerWidth("feed"); applyDrawerWidth("panel");
+syncChrome();
+updateToolbar();
+new EventSource("/api/events").onmessage = () => { loadMaps(); loadMap(); };
+loadMaps().then(loadMap);
+</script>
+</body>
+</html>
