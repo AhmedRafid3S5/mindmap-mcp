@@ -23,7 +23,7 @@ and **Gemini CLI**.
 2. It asks "what can you do?" The server answers with a list of **tools**, each with a
    name, a description and a JSON schema for its inputs.
 3. The model reads those descriptions and **decides by itself** when to call a tool.
-   That's why the descriptions in `src/index.ts` are written like instructions.
+   That's why the descriptions in `src/server.ts` are written like instructions.
 4. The client sends the arguments, the server runs the handler, and returns text.
 
 An MCP server can offer three kinds of things, and this one uses all three:
@@ -42,7 +42,9 @@ connection. Log with `console.error`.
 | File | What it does |
 |---|---|
 | `src/store.ts` | Data model (maps and nodes) and the JSON file they're saved in |
-| `src/index.ts` | The MCP server: tools, prompt, resource. **Start reading here.** |
+| `src/server.ts` | The MCP server: tools, prompt, resource. **Start reading here.** |
+| `src/index.ts` | Entry point over stdio, for apps that launch the server (Claude Code, Claude Desktop, Gemini CLI) |
+| `src/http.ts` | Entry point over HTTP, for Claude in the browser (claude.ai custom connectors) |
 | `src/viewer.ts` | Tiny HTTP server for the live view (not part of MCP) |
 | `public/index.html` | The mind map page: branching tree drawn in SVG, plus a markdown renderer and code highlighter for answers (no dependencies). See [The viewer](#the-viewer) |
 | `scripts/demo.ts` | A minimal MCP *client* that calls the tools, the same way Claude or Gemini would |
@@ -114,6 +116,64 @@ Run `/mcp` inside Gemini CLI to check it's connected. The prompt is available as
 
 Both apps can be connected at once: they share `maps.json`, and whichever starts first serves
 the viewer, which picks up changes from both.
+
+### Claude in the browser (claude.ai)
+
+Claude in the browser can't launch a program on your computer: it calls connectors from
+Anthropic's servers. So it needs a **public HTTPS URL** (port 443) that speaks MCP over HTTP.
+`src/http.ts` is the same server with the same tools, over HTTP. The stdio setup above is
+unchanged, and both can run at once: they share `maps.json`.
+
+**1. Start the HTTP server with a key.** Anyone who finds the URL could otherwise use your tools,
+so it won't start without one.
+
+```bash
+npm run build
+export MCP_API_KEY=$(openssl rand -hex 24)   # keep this; you'll paste it into Claude
+npm run start:http                           # listens on port 8000 (override with PORT)
+```
+
+**2. Give it a public URL.** Pick one:
+
+- **Tunnel from your machine** (quickest; works while your computer is on; maps stay in your
+  usual `~/.mindmap-mcp/maps.json`, and the viewer stays at `http://localhost:4747`).
+  Install [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/),
+  then in a second terminal:
+
+  ```bash
+  npm run tunnel
+  ```
+
+  It prints an address like `https://something.trycloudflare.com`. That address changes each
+  time you restart the tunnel, so you'll need to update the connector when it does.
+
+- **Host it** (always on), e.g. on Render, Railway or Fly.io, using the included `Dockerfile`
+  (or build command `npm ci && npm run build`, start command `npm run start:http`). Set these
+  environment variables:
+  - `MCP_API_KEY`: your key
+  - `MINDMAP_PUBLIC_URL`: the address the host gives you, e.g. `https://mindmap.onrender.com`,
+    so the viewer links the tools hand out point there
+  - `MINDMAP_FILE` (optional): a path on a persistent disk. Most free tiers wipe the disk on
+    every deploy or restart, and your maps go with it. Free tiers also sleep when idle, so the
+    first call after a pause can be slow.
+
+**3. Add it to Claude.** In Claude, open Settings → Connectors → **Add custom connector**, and
+paste the URL with `/mcp` on the end. Pass the key in one of two ways:
+
+- URL `https://<your address>/mcp`, and under request headers add
+  `Authorization: Bearer <your key>` (if your Claude plan shows that option), or
+- URL `https://<your address>/mcp?key=<your key>` (works everywhere; treat the URL as a secret).
+
+Then turn the connector on in a chat. There's no prompt menu for connectors in the browser, so
+start with something like *"Keep a mind map of this conversation using the mindmap tools"*.
+
+**Viewer.** On your own machine (tunnel), use `http://localhost:4747` as usual. When hosted, the
+viewer is at your public address: open `https://<your address>/?key=<your key>` once and the
+browser remembers the key.
+
+**Check it works:** `curl https://<your address>/health` prints `ok`, and
+`npx @modelcontextprotocol/inspector` can connect to `https://<your address>/mcp?key=<your key>`
+(transport: Streamable HTTP).
 
 ## Using it
 
