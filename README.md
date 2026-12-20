@@ -135,17 +135,30 @@ npm run start:http                           # listens on port 8000 (override wi
 
 **2. Give it a public URL.** Pick one:
 
-- **Tunnel from your machine** (quickest; works while your computer is on; maps stay in your
+- **ngrok tunnel from your machine** (works while your computer is on; maps stay in your
   usual `~/.mindmap-mcp/maps.json`, and the viewer stays at `http://localhost:4747`).
-  Install [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/),
-  then in a second terminal:
+  ngrok connects out over port 443, so it works on networks that block other ports (Cloudflare's
+  quick tunnels need port 7844, and many office networks block it).
 
-  ```bash
-  npm run tunnel
-  ```
+  1. Install ngrok (`sudo snap install ngrok`, or see [ngrok.com/download](https://ngrok.com/download))
+     and sign up for a free account.
+  2. Copy your authtoken from the ngrok dashboard and run `ngrok config add-authtoken <TOKEN>` once.
+     If the dashboard is blocked on your network, do this step on your phone: only the token is
+     needed, and ngrok's tunnel connection itself still works.
+  3. Claim your free static domain under *Domains* in the dashboard, e.g.
+     `your-name.ngrok-free.dev`. It never changes, so you set up the connector only once.
+  4. In a second terminal, forward it to the server's port:
 
-  It prints an address like `https://something.trycloudflare.com`. That address changes each
-  time you restart the tunnel, so you'll need to update the connector when it does.
+     ```bash
+     ngrok http 8000 --url https://your-name.ngrok-free.dev
+     ```
+
+     (Without a static domain, plain `ngrok http 8000` also works, but it prints a new address
+     every time, so you'd have to update the connector each time.)
+
+  Check it with `curl https://your-name.ngrok-free.dev/health`, which prints `ok`. If it shows
+  a 404 or "endpoint offline", ngrok isn't running. A 502 means ngrok is pointing at the wrong
+  port. It must be the same one the server uses (8000 by default).
 
 - **Host it** (always on), e.g. on Render, Railway or Fly.io, using the included `Dockerfile`
   (or build command `npm ci && npm run build`, start command `npm run start:http`). Set these
@@ -167,7 +180,7 @@ paste the URL with `/mcp` on the end. Pass the key in one of two ways:
 Then turn the connector on in a chat. There's no prompt menu for connectors in the browser, so
 start with something like *"Keep a mind map of this conversation using the mindmap tools"*.
 
-**Viewer.** On your own machine (tunnel), use `http://localhost:4747` as usual. When hosted, the
+**Viewer.** On your own machine (ngrok), use `http://localhost:4747` as usual. When hosted, the
 viewer is at your public address: open `https://<your address>/?key=<your key>` once and the
 browser remembers the key.
 

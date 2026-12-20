@@ -9,7 +9,6 @@
     "build": "tsc",
     "start": "node dist/src/index.js",
     "start:http": "node dist/src/http.js",
-    "tunnel": "cloudflared tunnel --url http://localhost:8000",
     "demo": "node dist/scripts/demo.js",
     "inspect": "npx @modelcontextprotocol/inspector node dist/src/index.js"
   },
