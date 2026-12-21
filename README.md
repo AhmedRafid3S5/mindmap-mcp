@@ -9,7 +9,7 @@ and **Gemini CLI**.
 
 ---
 
-## How MCP works (the 2-minute version)
+## How the MCP works (the 2-minute version)
 
 ```
  ┌──────────────┐  launches + talks JSON-RPC  ┌──────────────────┐      ┌──────────────┐
@@ -19,14 +19,6 @@ and **Gemini CLI**.
                                               └──────────────────┘
 ```
 
-1. The AI app (the **client**) starts this program as a child process.
-2. It asks "what can you do?" The server answers with a list of **tools**, each with a
-   name, a description and a JSON schema for its inputs.
-3. The model reads those descriptions and **decides by itself** when to call a tool.
-   That's why the descriptions in `src/server.ts` are written like instructions.
-4. The client sends the arguments, the server runs the handler, and returns text.
-
-An MCP server can offer three kinds of things, and this one uses all three:
 
 | Kind | Who uses it | Here |
 |---|---|---|
